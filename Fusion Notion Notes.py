@@ -8,7 +8,7 @@ Quick Access Toolbar (QAT) and provides an elegant HTML-based settings interface
 
 Author: Brad Anderson Jr
 Contact: brad@bradandersonjr.com
-Version: 0.6.0
+Version: 0.7.0
 
 Features:
     - One-click QAT button for instant Notion page creation
@@ -40,7 +40,8 @@ Configuration:
 
 Technical Details:
     - Built on Autodesk Fusion's Command and Event Handler architecture
-    - Uses HTML5-based palette for modern, responsive UI
+    - Settings palette is a React + shadcn/ui app (ui/, built to ui_dist/),
+      matching the author's other Fusion add-ins
     - Cross-platform browser integration via Python's webbrowser module
     - Protocol handler detection for notion:// URL scheme
     - JSON-based configuration management
@@ -64,7 +65,7 @@ from typing import Optional, Dict, Any, Tuple
 
 # Add-in metadata
 ADDIN_NAME = 'Fusion Notion Notes'
-ADDIN_VERSION = '0.6.0'
+ADDIN_VERSION = '0.7.0'
 ADDIN_AUTHOR = 'Brad Anderson Jr'
 ADDIN_CONTACT = 'brad@bradandersonjr.com'
 
@@ -540,22 +541,24 @@ def show_error_message(ui: Optional[adsk.core.UserInterface], error_message: str
         ui.messageBox(error_message, ADDIN_NAME, MSG_BOX_OK_ONLY, MSG_BOX_INFO_ICON)
 
 
-def send_config_to_palette(palette_instance: adsk.core.Palette) -> None:
+def send_state_to_palette(palette_instance: adsk.core.Palette) -> None:
     """
-    Sends the current configuration to the HTML palette.
+    Sends the current configuration to the HTML palette as a PUSH_STATE message.
 
-    This function updates the palette's UI with the current configuration values
-    by sending a JSON message to the HTML interface. It's used to populate the
-    settings form when the palette is opened.
+    This function updates the palette's React UI with the current configuration
+    values by sending a JSON message to the HTML interface. It's called when the
+    palette announces itself via the 'ready' action (see PaletteCommandHandler),
+    and again whenever an already-loaded palette is re-shown, so the form never
+    displays stale values.
 
     Args:
-        palette_instance (adsk.core.Palette): The palette to send config to
+        palette_instance (adsk.core.Palette): The palette to send state to
 
     Side Effects:
         - Sends JSON data to the HTML palette via sendInfoToHTML
 
     Example:
-        >>> send_config_to_palette(palette)
+        >>> send_state_to_palette(palette)
         # Palette UI updates with current configuration
     """
     if palette_instance and palette_instance.isVisible:
@@ -566,14 +569,13 @@ def send_config_to_palette(palette_instance: adsk.core.Palette) -> None:
             has_desktop = check_notion_protocol_handler()
             desktop_path = get_notion_desktop_path() if has_desktop else None
 
-            config_data = json.dumps({
-                'action': 'setConfig',
+            state_data = json.dumps({
                 'databaseUrl': config.get('database_url', ''),
                 'defaultMethod': config.get('default_open_method', DEFAULT_OPEN_METHOD),
                 'hasDesktop': has_desktop,
                 'desktopPath': desktop_path
             })
-            palette_instance.sendInfoToHTML('setConfig', config_data)
+            palette_instance.sendInfoToHTML('PUSH_STATE', state_data)
 
         except Exception:
             # Silently fail if palette is not ready or communication fails
@@ -589,14 +591,16 @@ class PaletteCommandHandler(adsk.core.HTMLEventHandler):
     Handles events and messages from the HTML palette.
 
     This handler receives messages sent from the JavaScript code in the palette's
-    HTML file. It processes different actions like getting/saving configuration,
-    and opening URLs.
+    React UI (built from ui/, served from ui_dist/index.html). It processes
+    different actions like the ready handshake, saving configuration, and
+    opening URLs.
 
     Attributes:
         ui (adsk.core.UserInterface): Reference to the Fusion UI for displaying messages
 
     Supported Actions:
-        - 'getConfig': Requests current configuration to populate settings form
+        - 'ready': The page has loaded and can receive messages; replies with
+          a PUSH_STATE message carrying the current configuration
         - 'savePreferences': Saves user's updated preferences to config file
         - 'openNotionForUrl': Opens Notion website to help user get database URL
         - 'openUrl': Opens an arbitrary URL in the browser
@@ -632,30 +636,31 @@ class PaletteCommandHandler(adsk.core.HTMLEventHandler):
             htmlArgs = adsk.core.HTMLEventArgs.cast(args)
             action = htmlArgs.action
 
-            if action == 'getConfig':
-                # Return current configuration to the palette
-                config = load_config()
+            # Fusion fires a synthetic 'response' back through this event
+            # after every sendInfoToHTML call; it carries no payload and is
+            # not one of the palette's own actions.
+            if action == 'response':
+                return
 
-                # Check for Notion Desktop installation
-                has_desktop = check_notion_protocol_handler()
-                desktop_path = get_notion_desktop_path() if has_desktop else None
-
-                return_data = json.dumps({
-                    'action': 'setConfig',
-                    'databaseUrl': config.get('database_url', ''),
-                    'defaultMethod': config.get('default_open_method', DEFAULT_OPEN_METHOD),
-                    'hasDesktop': has_desktop,
-                    'desktopPath': desktop_path
-                })
-                htmlArgs.returnData = return_data
-
-                # Also send via sendInfoToHTML as backup method
-                try:
-                    global palette
-                    if palette and palette.isVisible:
-                        palette.sendInfoToHTML('setConfig', return_data)
-                except Exception:
-                    pass  # Silently fail if palette not ready
+            if action == 'ready':
+                # The page has loaded and can receive messages. Reply with
+                # the current configuration as a PUSH_STATE push.
+                #
+                # This can be received more than once: the page re-sends
+                # 'ready' until PUSH_STATE arrives, because the message can be
+                # lost. ui.palettes.add() starts loading the page before
+                # incomingFromHTML is wired on the next line, and a fast page
+                # can announce itself into that gap -- sending PUSH_STATE
+                # again here costs nothing and closes that race.
+                #
+                # Looked up fresh via itemById rather than the module-level
+                # `palette` global: _create_palette() registers this same
+                # handler before it assigns that global, so an early 'ready'
+                # could otherwise arrive while `palette` is still None.
+                # Fusion's own palette registry has no such gap.
+                current = self.ui.palettes.itemById(PALETTE_ID)
+                if current and current.isVisible:
+                    send_state_to_palette(current)
 
             elif action == 'savePreferences':
                 # Save user's updated preferences from the settings panel
@@ -689,7 +694,10 @@ class PaletteCommandHandler(adsk.core.HTMLEventHandler):
 
             elif action == 'openUrl':
                 # Open any URL in the user's browser (for help links, etc.)
-                url = htmlArgs.data if htmlArgs.data else ''
+                # The bridge sends a JSON object, {'url': '...'}, the same
+                # shape every outgoing action uses -- not a bare string.
+                data = json.loads(htmlArgs.data) if htmlArgs.data else {}
+                url = data.get('url', '')
                 if url:
                     webbrowser.open_new(url)
 
@@ -788,7 +796,7 @@ class NotionQuickOpenHandler(adsk.core.CommandEventHandler):
                 global palette
                 if palette:
                     palette.isVisible = True
-                    send_config_to_palette(palette)
+                    send_state_to_palette(palette)
                 else:
                     settings_handler = NotionSettingsHandler(self.ui)
                     palette = self.ui.palettes.itemById(PALETTE_ID)
@@ -796,7 +804,7 @@ class NotionQuickOpenHandler(adsk.core.CommandEventHandler):
                         palette = settings_handler._create_palette()
                     else:
                         palette.isVisible = True
-                        send_config_to_palette(palette)
+                        send_state_to_palette(palette)
                 return
 
             if default_method == 'desktop':
@@ -862,7 +870,7 @@ class NotionSettingsHandler(adsk.core.CommandEventHandler):
 
                     # Send fresh config when showing palette
                     if palette.isVisible:
-                        send_config_to_palette(palette)
+                        send_state_to_palette(palette)
                 except RuntimeError:
                     # Palette is in an invalid state - recreate it
                     palette = None
@@ -878,7 +886,7 @@ class NotionSettingsHandler(adsk.core.CommandEventHandler):
                     # Palette exists but was hidden - show it
                     try:
                         palette.isVisible = True
-                        send_config_to_palette(palette)
+                        send_state_to_palette(palette)
                     except RuntimeError:
                         # Palette is invalid - recreate it
                         palette = None
@@ -894,10 +902,17 @@ class NotionSettingsHandler(adsk.core.CommandEventHandler):
         Creates and configures the HTML-based settings palette.
 
         This internal method handles the complete palette creation process including:
-        - Loading the HTML file
+        - Resolving the built React app's path
         - Setting up event handlers
         - Configuring palette properties (size, docking, etc.)
-        - Sending initial configuration data
+
+        The palette loads ui_dist/index.html -- the React + shadcn/ui app built
+        from ui/, on the same foundation as the author's other Fusion add-ins
+        (BradsUtilityToolbox, ParametricGuitarFretboardMaker). ui_dist/ is
+        committed, so this works from a fresh clone with no build step for the
+        user. There is no config injection here: the page sends 'ready' once
+        its JavaScript has loaded, and PaletteCommandHandler.notify() replies
+        with a PUSH_STATE message -- see send_state_to_palette().
 
         Returns:
             adsk.core.Palette: The newly created palette instance
@@ -905,75 +920,23 @@ class NotionSettingsHandler(adsk.core.CommandEventHandler):
         Side Effects:
             - Creates new palette window
             - Registers event handlers (stored in global handlers list)
-            - Sends initial configuration to HTML
         """
-        # Get the HTML file path
         addin_dir = os.path.dirname(os.path.realpath(__file__))
+        palette_url = os.path.join(addin_dir, 'ui_dist', 'index.html').replace('\\', '/')
 
-        # Find the HTML file (case-insensitive on Windows)
-        html_file = None
-        possible_names = ['Palette.html', 'palette.html', 'PALETTE.HTML']
-        for name in possible_names:
-            test_path = os.path.join(addin_dir, name)
-            if os.path.exists(test_path):
-                html_file = test_path
-                break
-
-        # Fallback to default if not found
-        if not html_file:
-            html_file = os.path.join(addin_dir, 'Palette.html')
-
-        # Create a temporary HTML file with injected config
-        temp_html_file = os.path.join(addin_dir, 'Palette_temp.html')
-
-        try:
-            # Read the template HTML
-            with open(html_file, 'r', encoding='utf-8') as f:
-                html_content = f.read()
-
-            # Load current config
-            config = load_config()
-
-            # Check for Notion Desktop installation
-            has_desktop = check_notion_protocol_handler()
-            desktop_path = get_notion_desktop_path() if has_desktop else None
-
-            config_json = json.dumps({
-                'databaseUrl': config.get('database_url', ''),
-                'defaultMethod': config.get('default_open_method', DEFAULT_OPEN_METHOD),
-                'hasDesktop': has_desktop,
-                'desktopPath': desktop_path
-            })
-
-            # Inject config as a script tag right after <head>
-            injection = f'''<head>
-    <script>
-        window.FUSION_NOTION_CONFIG = {config_json};
-    </script>'''
-
-            html_content = html_content.replace('<head>', injection, 1)
-
-            # Write temporary HTML file
-            with open(temp_html_file, 'w', encoding='utf-8') as f:
-                f.write(html_content)
-
-            html_file_url = temp_html_file.replace('\\', '/')
-
-        except Exception as e:
-            # If injection fails, fall back to original HTML
-            # But still try to send config via sendInfoToHTML
-            html_file_url = html_file.replace('\\', '/')
-
-        # Create the palette with configured properties
+        # Create the palette with configured properties.
+        # useNewWebBrowser=True: the React bundle's ES modules need Fusion's
+        # modern embedded browser, not its legacy one.
         new_palette = self.ui.palettes.add(
             PALETTE_ID,
             'Fusion Notion Notes Settings',
-            html_file_url,
+            palette_url,
             True,  # Show palette immediately
             True,  # Show close button
             True,  # Can be resized by user
             PALETTE_WIDTH,
-            PALETTE_HEIGHT
+            PALETTE_HEIGHT,
+            True   # useNewWebBrowser
         )
 
         # Register HTML event handler for palette communication
@@ -989,8 +952,8 @@ class NotionSettingsHandler(adsk.core.CommandEventHandler):
         # Dock palette on the left side
         new_palette.dockingState = adsk.core.PaletteDockingStates.PaletteDockStateLeft
 
-        # Send initial configuration to populate the form
-        send_config_to_palette(new_palette)
+        # No initial push here: the new page announces itself via 'ready',
+        # and pushing before that arrives would be dropped.
 
         return new_palette
 
@@ -1248,15 +1211,6 @@ def stop(context: Dict[str, Any]) -> None:
         if palette:
             palette.deleteMe()
             palette = None
-
-        # Clean up temporary HTML file
-        addin_dir = os.path.dirname(os.path.realpath(__file__))
-        temp_html_file = os.path.join(addin_dir, 'Palette_temp.html')
-        try:
-            if os.path.exists(temp_html_file):
-                os.remove(temp_html_file)
-        except Exception:
-            pass  # Silently fail if cleanup fails
 
         # ====================================================================
         # CLEANUP QUICK ACCESS TOOLBAR BUTTON

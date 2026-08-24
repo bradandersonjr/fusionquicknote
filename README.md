@@ -57,7 +57,10 @@ Access the settings panel by:
 
 ### Architecture
 - Built on Autodesk Fusion's **Command and Event Handler** architecture
-- Modern **HTML5-based settings interface** using Tailwind CSS
+- Settings palette is a **React + shadcn/ui app** (source in `ui/`, built to
+  `ui_dist/`), on the same foundation as the author's other Fusion add-ins
+  (BradsUtilityToolbox, ParametricGuitarFretboardMaker) -- no CDNs, fully
+  offline
 - **JSON-based configuration management** for persistent settings
 - Cross-platform browser and desktop app integration via Python's `webbrowser` module
 - **Protocol handler detection** for notion:// URL scheme
@@ -73,20 +76,25 @@ Access the settings panel by:
 - **Desktop App Detection**: Platform-specific protocol handler checking
 - **Fallback System**: Automatic fallback to web browser when desktop app unavailable
 
-#### HTML Frontend
+#### React Frontend (`ui/`, built to `ui_dist/`)
 - **Responsive settings interface** with modern design
 - **Database URL configuration** with clear instructions
 - **Open method selector** (Web Browser vs Desktop App)
 - **Toast notifications** for user feedback
-- **Icon system** powered by Lucide icons
-- **Real-time configuration sync** between UI and backend
+- **Icon system** powered by `lucide-react`, bundled -- no CDN
+- **Ready-handshake configuration sync**: the page sends `ready` until Python
+  replies with a `PUSH_STATE` message, so a fast page can never race the
+  palette's own initialization
 
 ### Code Structure
 ```
 Fusion Notion Notes/
-├── Fusion Notion Notes.py          # Main add-in code (1200+ lines)
+├── Fusion Notion Notes.py          # Main add-in code
 ├── Fusion Notion Notes.manifest    # Add-in configuration
-├── Palette.html                    # Settings UI interface
+├── ui/                              # React + shadcn/ui source for the palette
+│   ├── src/                        # Components, hooks, the Fusion bridge
+│   └── README.md                   # UI-specific development notes
+├── ui_dist/                         # Built palette (committed -- see ui/README.md)
 ├── notion_config.json              # User configuration (auto-generated)
 ├── resources/                      # UI resources
 │   ├── 16x16-normal.png           # Small icon for QAT button
@@ -114,12 +122,14 @@ The `notion_config.json` file stores user preferences:
 - **Autodesk Fusion** (any recent version with Python API support)
 - **Python knowledge** for modifications (uses Python 3.7+)
 - **Basic understanding** of Autodesk Fusion's API architecture
-- **HTML/CSS/JavaScript** knowledge for UI modifications
+- **Node.js + npm** and React/TypeScript knowledge for UI modifications
+  (see `ui/README.md`)
 
 ### Customization
 
 You can easily modify this add-in to:
-- Change the palette UI design (edit `Palette.html`)
+- Change the palette UI design (edit `ui/src/`, then `npm run build` from
+  `ui/` and commit the resulting `ui_dist/` -- see `ui/README.md`)
 - Modify default settings (edit constants in Python file)
 - Add additional configuration options
 - Customize button icons (replace files in `resources/`)
@@ -132,7 +142,7 @@ You can easily modify this add-in to:
 - Check the **Scripts and Add-Ins** dialog for add-in status
 - Review Python error messages in the error dialog boxes
 - Inspect `notion_config.json` for configuration issues
-- Enable browser developer tools for HTML interface debugging
+- Enable browser developer tools for palette UI debugging
 
 ## Platform-Specific Features
 
@@ -154,7 +164,8 @@ You can easily modify this add-in to:
 - Check that all files are in the correct add-ins directory
 
 **Settings panel doesn't open:**
-- Check that `Palette.html` exists in the add-in folder
+- Check that `ui_dist/index.html` exists in the add-in folder (run
+  `npm run build` from `ui/` if it is missing)
 - Review error messages in Autodesk Fusion's Text Commands window
 - Try restarting the add-in
 
@@ -194,7 +205,13 @@ This project is open source and available under the [MIT License](https://openso
 
 ## Version History
 
-- **0.6.0** - Current version
+- **0.7.0** - Current version
+  - Settings palette rebuilt as a React + shadcn/ui app, on the same
+    foundation as the author's other Fusion add-ins -- no CDNs, fully offline
+  - Message contract simplified to a `ready` / `PUSH_STATE` handshake,
+    replacing the old temp-file config injection
+
+- **0.6.0**
   - Modern HTML-based settings interface
   - Configurable database URLs
   - Desktop app vs web browser selection
@@ -213,7 +230,8 @@ This project is open source and available under the [MIT License](https://openso
 ## Acknowledgments
 
 - Built using Autodesk Fusion's Python API
-- UI powered by [Tailwind CSS](https://tailwindcss.com/)
+- UI built with [React](https://react.dev/), [Tailwind CSS](https://tailwindcss.com/)
+  and [shadcn/ui](https://ui.shadcn.com/)
 - Icons provided by [Lucide](https://lucide.dev/)
 - Inspired by the need for seamless note-taking in CAD workflows
 - Thanks to the Autodesk Fusion developer community for API documentation and examples
